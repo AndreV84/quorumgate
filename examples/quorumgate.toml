@@ -1,0 +1,28 @@
+# QuorumGate configuration. Keys are read from the environment by var name.
+
+route = ["nim", "gemini", "mistral"]     # failover order for /v1/chat/completions
+
+[quorum]
+panel = ["nim", "gemini", "mistral"]     # independent models asked in parallel
+min = 2                                  # votes needed for a MAJORITY verdict
+
+[providers.nim]
+api = "openai"
+base_url = "https://integrate.api.nvidia.com/v1/chat/completions"
+keys_env = ["NIM_KEY"]
+models = ["meta/llama-3.3-70b-instruct"]
+priority = 10
+
+[providers.gemini]
+api = "gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta/models"
+keys_env = ["GEMINI_API_KEY", "GEMINI_API_KEY2"]
+models = ["gemini-2.0-flash"]
+priority = 20
+
+[providers.mistral]
+api = "openai"
+base_url = "https://api.mistral.ai/v1/chat/completions"
+keys_env = ["MISTRAL_API_KEY"]
+models = ["mistral-small-latest"]
+priority = 30
