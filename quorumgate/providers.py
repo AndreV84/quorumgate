@@ -43,6 +43,7 @@ def post_openai_chat(
     payload: dict,
     timeout: float = 60.0,
     transport: httpx.BaseTransport | None = None,
+    client: httpx.Client | None = None,
 ) -> tuple[str, str]:
     headers = {
         "Authorization": f"Bearer {key}",
@@ -50,9 +51,11 @@ def post_openai_chat(
         "User-Agent": USER_AGENT,
     }
     try:
-        if transport is not None:
-            with httpx.Client(transport=transport, timeout=timeout) as client:
-                resp = client.post(url, json=payload, headers=headers)
+        if client is not None:
+            resp = client.post(url, json=payload, headers=headers, timeout=timeout)
+        elif transport is not None:
+            with httpx.Client(transport=transport, timeout=timeout) as c:
+                resp = c.post(url, json=payload, headers=headers)
         else:
             resp = httpx.post(url, json=payload, headers=headers, timeout=timeout)
     except httpx.HTTPError as e:
@@ -65,7 +68,12 @@ def post_openai_chat(
         # 4xx other than 429: config/auth problem — not worth failing over the same key,
         # but the cascade may still try another provider.
         raise ProviderError(_message(resp), status=resp.status_code)
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise ProviderError(f"invalid JSON in response: {e}", status=resp.status_code) from e
+    if not isinstance(data, dict):
+        raise ProviderError("non-object JSON in response", status=resp.status_code)
     choices = data.get("choices") or []
     if not choices:
         raise ProviderError("empty choices in response", status=resp.status_code)
@@ -81,13 +89,16 @@ def post_gemini_generate(
     payload: dict,
     timeout: float = 60.0,
     transport: httpx.BaseTransport | None = None,
+    client: httpx.Client | None = None,
 ) -> tuple[str, str]:
     url = f"{base_url.rstrip('/')}/{model}:generateContent"
     headers = {"Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": USER_AGENT}
     try:
-        if transport is not None:
-            with httpx.Client(transport=transport, timeout=timeout) as client:
-                resp = client.post(url, json=payload, headers=headers)
+        if client is not None:
+            resp = client.post(url, json=payload, headers=headers, timeout=timeout)
+        elif transport is not None:
+            with httpx.Client(transport=transport, timeout=timeout) as c:
+                resp = c.post(url, json=payload, headers=headers)
         else:
             resp = httpx.post(url, json=payload, headers=headers, timeout=timeout)
     except httpx.HTTPError as e:
@@ -96,7 +107,12 @@ def post_gemini_generate(
         raise ProviderError(_message(resp), status=429, retry_after=_parse_retry_after(resp))
     if resp.status_code >= 400:
         raise ProviderError(_message(resp), status=resp.status_code)
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise ProviderError(f"invalid JSON in gemini response: {e}", status=resp.status_code) from e
+    if not isinstance(data, dict):
+        raise ProviderError("non-object JSON in gemini response", status=resp.status_code)
     try:
         parts = data["candidates"][0]["content"]["parts"]
         text = "".join(p.get("text", "") for p in parts).strip()

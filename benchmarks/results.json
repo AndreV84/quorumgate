@@ -1,0 +1,187 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-14T12:15:31Z",
+    "mode": "full",
+    "quorumgate_version": "0.1.0",
+    "python_version": "3.14.0",
+    "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+    "architecture": "x86_64",
+    "cpu_model": "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz",
+    "cpu_cores_logical": 16,
+    "dependencies": {
+      "fastapi": "0.168.0",
+      "uvicorn": "0.56.0",
+      "httpx": "0.29.0"
+    },
+    "transport": "loopback_tcp_http (127.0.0.1 uvicorn -> 127.0.0.1 uvicorn)",
+    "reproduce_command": "uv run python benchmarks/run_chaos_bench.py"
+  },
+  "total_benchmark_wall_s": 11.353,
+  "scenarios": {
+    "scenario_a": {
+      "scenario": "A_baseline_overhead",
+      "title": "Baseline Single-Provider Overhead (Loopback TCP/HTTP)",
+      "sequential_samples": 300,
+      "concurrent_requests": 400,
+      "concurrency": 16,
+      "direct_upstream_http": {
+        "count": 300,
+        "min_ms": 0.67,
+        "p50_ms": 0.751,
+        "p95_ms": 0.836,
+        "p99_ms": 1.015,
+        "max_ms": 1.127,
+        "mean_ms": 0.759
+      },
+      "gateway_proxy_http": {
+        "count": 300,
+        "min_ms": 1.656,
+        "p50_ms": 1.759,
+        "p95_ms": 2.086,
+        "p99_ms": 2.237,
+        "max_ms": 2.313,
+        "mean_ms": 1.787
+      },
+      "added_gateway_overhead_ms": {
+        "p50_ms": 1.008,
+        "p95_ms": 1.25,
+        "p99_ms": 1.222,
+        "mean_ms": 1.028
+      },
+      "core_router_inproc": {
+        "count": 500,
+        "min_ms": 0.155,
+        "p50_ms": 0.161,
+        "p95_ms": 0.206,
+        "p99_ms": 0.218,
+        "max_ms": 0.49,
+        "mean_ms": 0.168
+      },
+      "throughput": {
+        "direct_rps": 870.6,
+        "gateway_rps": 262.7,
+        "success_rate_pct": 100.0
+      }
+    },
+    "scenario_b": {
+      "scenario": "B_rate_limit_key_rotation",
+      "title": "Rate-Limit Burst & Multi-Key Rotation (HTTP 429 + Retry-After)",
+      "burst_requests": 150,
+      "configured_keys": 3,
+      "rate_limited_keys": [
+        "key-1",
+        "key-2"
+      ],
+      "healthy_keys": [
+        "key-3"
+      ],
+      "success_count": 150,
+      "success_rate_pct": 100.0,
+      "upstream_calls_by_key": {
+        "key-1": 1,
+        "key-2": 1,
+        "key-3": 150
+      },
+      "wasted_retries_on_cooled_keys": 0,
+      "first_request_rotation_discovery_ms": 4.701,
+      "steady_state_cooled_pool_latency": {
+        "count": 149,
+        "min_ms": 1.646,
+        "p50_ms": 1.765,
+        "p95_ms": 2.19,
+        "p99_ms": 2.557,
+        "max_ms": 2.713,
+        "mean_ms": 1.829
+      },
+      "all_keys_exhausted_cascade_check": {
+        "requests": 30,
+        "backup_success_rate_pct": 100.0,
+        "wasted_calls_during_all_key_cooldown": 0,
+        "auto_recovered_after_retry_after": true
+      }
+    },
+    "scenario_c": {
+      "scenario": "C_circuit_breaker_failover",
+      "title": "Hard Outage & Circuit-Breaker Failover (HTTP 502/503 + Timeout Stall)",
+      "breaker_threshold": 3,
+      "breaker_cooldown_s": 0.8,
+      "primary_timeout_ms": 60.0,
+      "user_request_success_rate_pct": 100.0,
+      "pre_trip_failover_latency": {
+        "count": 3,
+        "min_ms": 49.365,
+        "p50_ms": 51.605,
+        "p95_ms": 62.993,
+        "p99_ms": 64.005,
+        "max_ms": 64.258,
+        "mean_ms": 55.076
+      },
+      "post_trip_fast_path_latency": {
+        "count": 100,
+        "min_ms": 2.415,
+        "p50_ms": 3.204,
+        "p95_ms": 3.635,
+        "p99_ms": 4.124,
+        "max_ms": 4.183,
+        "mean_ms": 3.242
+      },
+      "breaker_skip_gate_p50_ms": 0.0003,
+      "upstream_calls_to_dead_primary_while_open": 0,
+      "post_trip_requests_tested": 100,
+      "latency_reduction_factor_x": 17.2,
+      "half_open_failed_probe_reopened": true,
+      "post_cooldown_clean_recovery": {
+        "recovered_to_primary": true,
+        "breaker_final_state": "closed",
+        "recovery_latency": {
+          "count": 30,
+          "min_ms": 1.652,
+          "p50_ms": 1.783,
+          "p95_ms": 2.159,
+          "p99_ms": 2.346,
+          "max_ms": 2.399,
+          "mean_ms": 1.824
+        }
+      }
+    },
+    "scenario_d": {
+      "scenario": "D_split_quorum_dissent",
+      "title": "Adversarial Split-Quorum & Hallucination Dissent Detection",
+      "panel_models": {
+        "vllm_local": {
+          "model": "qwen2.5-32b-instruct",
+          "simulated_latency_ms": 30.0
+        },
+        "cloud_alpha": {
+          "model": "llama-3.3-70b-instruct",
+          "simulated_latency_ms": 40.0
+        },
+        "cloud_beta": {
+          "model": "mistral-small-latest",
+          "simulated_latency_ms": 50.0
+        }
+      },
+      "total_adversarial_cases": 45,
+      "cases_per_class": 15,
+      "consensus_accuracy_pct": 100.0,
+      "single_model_hallucinations_blocked": "15/15",
+      "structured_dissent_capture_pct": 100.0,
+      "three_way_splits_safely_halted": "15/15",
+      "degenerate_truncation_self_healed": "5/5",
+      "parallel_fanout_latency": {
+        "theoretical_sequential_sum_ms": 120.0,
+        "theoretical_parallel_max_ms": 50.0,
+        "measured_wall_clock": {
+          "count": 45,
+          "min_ms": 54.524,
+          "p50_ms": 70.258,
+          "p95_ms": 72.692,
+          "p99_ms": 74.029,
+          "max_ms": 74.412,
+          "mean_ms": 67.776
+        },
+        "parallel_speedup_vs_sequential_x": 1.71
+      }
+    }
+  }
+}

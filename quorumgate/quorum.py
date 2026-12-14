@@ -21,6 +21,9 @@ _VERDICT_TOKEN_RE = (
     r"PASSABLE|ACCURATE|INACCURATE|INCORRECT|CORRECT|SOUND|GOOD|FINE|VALID|PASS|"
     r"NEEDS[_\s-]?WORK|HAS[_\s-]?ISSUES|UNSAFE|NITPICKS?|POLISH"
 )
+_VERDICT_EXPLICIT_RE = (
+    _VERDICT_TOKEN_RE + r"|YES|NO|BAD|SHIPPED|NEEDS[_\s-]?EDIT"
+)
 _VERDICT_ALIASES = {
     "YES": "OK",
     "NO": "REVISE",
@@ -50,6 +53,9 @@ class QuorumResult:
     votes: list[Vote] = field(default_factory=list)
     tally: dict[str, int] = field(default_factory=dict)
     agreement: list[str] = field(default_factory=list)
+    decision: str | None = None
+    consensus_score: float = 0.0
+    dissent: list[dict] = field(default_factory=list)
 
 
 def extract_verdict(text: str) -> str:
@@ -57,7 +63,7 @@ def extract_verdict(text: str) -> str:
         return "UNKNOWN"
     head = "\n".join(text.strip().splitlines()[:8])
     m = re.search(
-        rf"(?:\*\*)?\b(?:VERDICT|DECISION|STATUS)(?:\*\*)?\s*[:\-]\s*(?:\*\*)?\s*({_VERDICT_TOKEN_RE})\b",
+        rf"(?:\*\*)?\b(?:VERDICT|DECISION|STATUS)(?:\*\*)?\s*[:\-]\s*(?:\*\*)?\s*({_VERDICT_EXPLICIT_RE})\b",
         head,
         re.IGNORECASE,
     ) or re.match(rf"^\s*(?:[-*]\s*)?(?:\*\*)?({_VERDICT_TOKEN_RE})\b", head)
@@ -103,6 +109,11 @@ def ask_quorum(
     temperature: float | None = None,
     max_workers: int | None = None,
 ) -> QuorumResult:
+    # Deduplicate panel while preserving order so duplicate provider entries cannot manufacture fake quorum.
+    deduped_panel = list(dict.fromkeys(panel))
+    if len(deduped_panel) != len(panel):
+        raise ValueError("quorum panel must contain distinct provider names")
+
     def _run_one(provider: str) -> Vote:
         t0 = time.monotonic()
         try:
@@ -116,34 +127,85 @@ def ask_quorum(
             # One retry with explicit feedback (mirrors the production router rule).
             try:
                 retry_msgs = messages + [
-                    {"role": "user", "content": _FEEDBACK_TMPL.format(prompt="[previous answer above]", reason=bad, excerpt=" ".join(txt.split())[:160])}
+                    {"role": "assistant", "content": txt or "[empty]"},
+                    {
+                        "role": "user",
+                        "content": _FEEDBACK_TMPL.format(
+                            prompt="Fix your previous assistant response above.",
+                            reason=bad,
+                            excerpt=" ".join(txt.split())[:160],
+                        ),
+                    },
                 ]
                 res2 = gateway.chat(retry_msgs, route=[provider], max_tokens=max_tokens, temperature=temperature)
                 txt2 = res2.text.strip()
                 if not _degenerate_reason(txt2, require_verdict):
                     txt, verdict = txt2, extract_verdict(txt2)
-                    return Vote(provider=provider, model=res.model, text=txt, verdict=verdict,
-                                elapsed_s=time.monotonic() - t0, retried=True)
+                    return Vote(
+                        provider=provider,
+                        model=res2.model or res.model,
+                        text=txt,
+                        verdict=verdict,
+                        elapsed_s=time.monotonic() - t0,
+                        retried=True,
+                    )
             except Exception:
                 pass  # keep the first (degenerate) attempt
         return Vote(provider=provider, model=res.model, text=txt, verdict=verdict, elapsed_s=time.monotonic() - t0)
 
-    workers = max_workers or max(1, len(panel))
+    workers = min(16, max_workers or max(1, len(deduped_panel)))
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        votes = list(ex.map(_run_one, panel))
+        votes = list(ex.map(_run_one, deduped_panel))
 
     tally: dict[str, int] = {}
     for v in votes:
         if v.verdict not in ("ERROR", "UNKNOWN"):
             tally[v.verdict] = tally.get(v.verdict, 0) + 1
     usable = sum(tally.values())
-    top = max(tally.items(), key=lambda kv: kv[1]) if tally else ("NO_QUORUM", 0)
-    agreeing = [v.provider for v in votes if v.verdict == top[0]]
     total = len(votes)
-    if usable and top[1] == total:
+    max_count = max(tally.values()) if tally else 0
+    leaders = [tok for tok, cnt in tally.items() if cnt == max_count] if max_count > 0 else []
+    unique_winner = leaders[0] if len(leaders) == 1 else None
+    consensus_score = round(max_count / total, 4) if (total > 0 and max_count > 0) else 0.0
+
+    if usable and unique_winner is not None and max_count == total:
         verdict = "CONSENSUS"  # every panel member (none errored) agrees
-    elif usable and top[1] >= quorum_min:
-        verdict = "MAJORITY"  # threshold met, but some member dissented or errored
+        decision: str | None = unique_winner
+        agreeing = [v.provider for v in votes if v.verdict == decision]
+        dissent: list[dict] = []
+    elif usable and unique_winner is not None and max_count >= quorum_min:
+        verdict = "MAJORITY"  # unique winner met threshold, but some member dissented or errored
+        decision = unique_winner
+        agreeing = [v.provider for v in votes if v.verdict == decision]
+        dissent = [
+            {
+                "provider": v.provider,
+                "model": v.model,
+                "verdict": v.verdict,
+                "reason": v.error if v.error else v.text,
+            }
+            for v in votes
+            if v.verdict != decision
+        ]
     else:
         verdict = "NO_QUORUM"
-    return QuorumResult(verdict=verdict, votes=votes, tally=tally, agreement=agreeing)
+        decision = None
+        agreeing = []
+        dissent = [
+            {
+                "provider": v.provider,
+                "model": v.model,
+                "verdict": v.verdict,
+                "reason": v.error if v.error else v.text,
+            }
+            for v in votes
+        ]
+    return QuorumResult(
+        verdict=verdict,
+        votes=votes,
+        tally=tally,
+        agreement=agreeing,
+        decision=decision,
+        consensus_score=consensus_score,
+        dissent=dissent,
+    )
